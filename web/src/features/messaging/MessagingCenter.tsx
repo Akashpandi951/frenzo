@@ -36,6 +36,7 @@ import {
 } from '../../components/liquid-glass/LiquidGlass';
 import { apiRequest, getApiBase, getWsUrl, loadTokens } from '../../services/api';
 import { decryptMessageFromPeer, encryptMessageForPeer, ensureLocalIdentityKeypair } from '../../services/cryptoE2ee';
+import { createReconnectingWs } from '../../services/wsReconnect';
 import type { UserProfile } from '../../types/frenzo';
 
 interface ConversationItem {
@@ -181,29 +182,55 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
 
   // Connect to Server 3 /ws/comm
   useEffect(() => {
-    const tokens = loadTokens();
-    if (!tokens?.accessToken) return;
-    let disposed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const connect = () => {
-      const ws = new WebSocket(getWsUrl('/ws/comm', tokens.accessToken));
-      wsRef.current = ws;
-
-      ws.onmessage = async (ev) => {
+    const conn = createReconnectingWs({
+      path: '/ws/comm',
+      onOpen: (ws) => {
+        wsRef.current = ws;
+      },
+      onMessage: async (ev) => {
         try {
           const msg = JSON.parse(ev.data) as { event: string; payload: any };
           if (msg.event === 'comm:message') {
             const incoming = msg.payload as ChatMessage;
             const current = activeConvRef.current;
-            if (current && incoming.conversation_id === current.id) {
+            const ws = wsRef.current;
+            const isInActive = Boolean(current && incoming.conversation_id === current.id);
+            if (isInActive && current) {
               const decrypted = await tryDecrypt(incoming, current.peer_e2ee_public_key);
               setMessages((prev) => (prev.some((m) => m.id === decrypted.id) ? prev : [...prev, decrypted]));
-              if (incoming.sender_id !== user.id) {
+              if (incoming.sender_id !== user.id && ws?.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ action: 'comm:read', data: { conversationId: current.id } }));
               }
             }
-            void loadConversations();
+
+            let foundExisting = false;
+            setConversations((prev) => {
+              const idx = prev.findIndex((c) => c.id === incoming.conversation_id);
+              if (idx === -1) return prev;
+              foundExisting = true;
+              const target = prev[idx];
+              const nextConv: ConversationItem = {
+                ...target,
+                unreadCount:
+                  incoming.sender_id !== user.id && !isInActive ? target.unreadCount + 1 : isInActive ? 0 : target.unreadCount,
+                lastMessage: {
+                  id: incoming.id,
+                  sender_id: incoming.sender_id,
+                  msg_type: incoming.msg_type,
+                  body: incoming.body,
+                  encrypted: incoming.encrypted,
+                  deleted_at: incoming.deleted_at,
+                  created_at: incoming.created_at,
+                },
+              };
+              const rest = prev.filter((_, i) => i !== idx);
+              const pinned = rest.filter((c) => c.pinned);
+              const unpinned = rest.filter((c) => !c.pinned);
+              return nextConv.pinned ? [nextConv, ...pinned, ...unpinned] : [...pinned, nextConv, ...unpinned];
+            });
+            if (!foundExisting) {
+              void loadConversations();
+            }
           } else if (msg.event === 'comm:message_updated') {
             const updated = msg.payload as ChatMessage;
             const current = activeConvRef.current;
@@ -263,18 +290,12 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
         } catch {
           // ignore
         }
-      };
+      },
+    });
 
-      ws.onclose = () => {
-        if (!disposed) reconnectTimer = setTimeout(connect, 2000);
-      };
-    };
-
-    connect();
     return () => {
-      disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      wsRef.current?.close();
+      conn.dispose();
+      wsRef.current = null;
     };
   }, [user.id]);
 

@@ -47,6 +47,7 @@ class LiquidGlassEngine {
   private reducedMotion = false;
   private qualityTier: 'ultra' | 'balanced' = 'ultra';
   private startTime = performance.now();
+  private staticDirty = true;
 
   private paletteRgb = {
     bg: new THREE.Vector3(0.03, 0.04, 0.08),
@@ -203,12 +204,19 @@ class LiquidGlassEngine {
 
   setReducedMotion(reduced: boolean) {
     this.reducedMotion = reduced;
+    this.staticDirty = true;
     if (this.glassMat) {
       this.glassMat.uniforms.u_reducedMotion.value = reduced ? 1.0 : 0.0;
+    }
+    if (!reduced && this.mode === 'webgl2-optical' && this.rafId === 0) {
+      this.startLoop();
+    } else if (reduced && this.mode === 'webgl2-optical') {
+      this.renderFrame();
     }
   }
 
   setQualityTier(tier: 'auto' | 'ultra' | 'balanced' | 'fallback-css') {
+    this.staticDirty = true;
     if (tier === 'fallback-css') {
       this.setMode('fallback-css');
       return;
@@ -231,6 +239,7 @@ class LiquidGlassEngine {
     this.paletteRgb.accent.set(s.accent[0], s.accent[1], s.accent[2]);
     this.paletteRgb.tint.set(s.glassTint[0], s.glassTint[1], s.glassTint[2], s.glassTint[3]);
     this.paletteRgb.isLight = palette.mode === 'light' ? 1.0 : 0.0;
+    this.staticDirty = true;
     if (this.backdropMat) {
       this.backdropMat.uniforms.u_isLight.value = this.paletteRgb.isLight;
     }
@@ -240,27 +249,42 @@ class LiquidGlassEngine {
     el.dataset.glassId = id;
     this.surfaces.set(id, { id, el, preset, radiusPx, hoverIntensity: 0, visible: true });
     this.observer?.observe(el);
+    this.staticDirty = true;
     return () => {
       this.observer?.unobserve(el);
       this.surfaces.delete(id);
+      this.staticDirty = true;
     };
   }
 
   setSurfaceHover(id: string, active: boolean) {
     const s = this.surfaces.get(id);
-    if (s) s.hoverIntensity = active ? 1 : 0;
+    if (s) {
+      s.hoverIntensity = active ? 1 : 0;
+      this.staticDirty = true;
+    }
   }
 
   private handlePointerMove = (e: PointerEvent) => {
     const dpr = this.renderer?.getPixelRatio() || 1;
     this.pointerPx.set(e.clientX * dpr, e.clientY * dpr);
     this.pointerNorm.set(e.clientX / Math.max(window.innerWidth, 1), 1 - e.clientY / Math.max(window.innerHeight, 1));
+    if (this.reducedMotion) this.staticDirty = true;
   };
 
   private handleVisibilityChange = () => {
-    if (document.visibilityState === 'visible') {
-      requestAnimationFrame(() => this.handleResize());
+    if (document.visibilityState === 'hidden') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+      return;
     }
+    this.staticDirty = true;
+    requestAnimationFrame(() => {
+      this.handleResize();
+      if (this.mode === 'webgl2-optical' && this.rafId === 0) {
+        this.startLoop();
+      }
+    });
   };
 
   private handleResize = () => {
@@ -275,15 +299,18 @@ class LiquidGlassEngine {
     this.fbo.setSize(Math.max(64, Math.floor(w * fboScale)), Math.max(64, Math.floor(h * fboScale)));
     this.backdropMat.uniforms.u_resolution.value.set(w, h);
     this.glassMat.uniforms.u_viewportPx.value.set(w * dpr, h * dpr);
+    this.staticDirty = true;
   };
 
   private handleContextLost = (e: Event) => {
     e.preventDefault();
     cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
     this.setMode('fallback-css');
   };
 
   private handleContextRestored = () => {
+    this.staticDirty = true;
     this.setMode('webgl2-optical');
     this.startLoop();
   };
@@ -291,7 +318,14 @@ class LiquidGlassEngine {
   private startLoop() {
     cancelAnimationFrame(this.rafId);
     const tick = () => {
-      this.renderFrame();
+      if (document.visibilityState === 'hidden') {
+        this.rafId = 0;
+        return;
+      }
+      if (!this.reducedMotion || this.staticDirty) {
+        this.renderFrame();
+        this.staticDirty = false;
+      }
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);

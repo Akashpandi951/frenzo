@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -32,14 +32,15 @@ import { liquidGlassEngine } from './engines/liquid-glass/LiquidGlassEngine';
 import { apiRequest, loadTokens, saveTokens } from './services/api';
 import type { UserProfile } from './types/frenzo';
 import { AuthScreen } from './features/auth/AuthScreen';
-import { OnlineRoomArena } from './features/rooms/OnlineRoomArena';
-import { ChessView } from './features/games/chess/ChessView';
-import { TicTacToeView } from './features/games/tictactoe/TicTacToeView';
-import { MessagingCenter } from './features/messaging/MessagingCenter';
-import { ProfileView } from './features/profile/ProfileView';
-import { SettingsView } from './features/settings/SettingsView';
-import { DownloadCenterView } from './features/downloads/DownloadCenterView';
-import { MonitoringView } from './features/monitoring/MonitoringView';
+
+const OnlineRoomArena = lazy(() => import('./features/rooms/OnlineRoomArena').then((m) => ({ default: m.OnlineRoomArena })));
+const ChessView = lazy(() => import('./features/games/chess/ChessView').then((m) => ({ default: m.ChessView })));
+const TicTacToeView = lazy(() => import('./features/games/tictactoe/TicTacToeView').then((m) => ({ default: m.TicTacToeView })));
+const MessagingCenter = lazy(() => import('./features/messaging/MessagingCenter').then((m) => ({ default: m.MessagingCenter })));
+const ProfileView = lazy(() => import('./features/profile/ProfileView').then((m) => ({ default: m.ProfileView })));
+const SettingsView = lazy(() => import('./features/settings/SettingsView').then((m) => ({ default: m.SettingsView })));
+const DownloadCenterView = lazy(() => import('./features/downloads/DownloadCenterView').then((m) => ({ default: m.DownloadCenterView })));
+const MonitoringView = lazy(() => import('./features/monitoring/MonitoringView').then((m) => ({ default: m.MonitoringView })));
 
 type Section = 'online' | 'offline' | 'messages' | 'friends' | 'profile' | 'settings' | 'downloads' | 'monitoring';
 
@@ -50,6 +51,7 @@ export function App() {
   const [booting, setBooting] = useState(true);
   const [section, setSection] = useState<Section>('online');
   const [guestDownloads, setGuestDownloads] = useState(false);
+  const [guestOffline, setGuestOffline] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [offlineGame, setOfflineGame] = useState<'none' | 'chess' | 'tictactoe'>('none');
   const [friendsData, setFriendsData] = useState<Array<Record<string, any>>>([]);
@@ -111,14 +113,14 @@ export function App() {
       .finally(() => setBooting(false));
   }, []);
 
-  async function refreshUser() {
+  const refreshUser = useCallback(async () => {
     try {
       const profile = await apiRequest<UserProfile>('/api/v1/profile/me');
       setUser(profile);
     } catch {
       // ignore
     }
-  }
+  }, []);
 
   async function loadFriendsAndDirectory() {
     try {
@@ -168,6 +170,58 @@ export function App() {
     { id: 'monitoring', label: 'Servers', icon: <Activity size={18} /> },
   ];
 
+  const renderOfflineArena = (playerId: string, withRewards: boolean) => (
+    <Suspense fallback={<LiquidGlassCard className="fz-card-pad">Loading offline AI game engine...</LiquidGlassCard>}>
+      {offlineGame === 'chess' ? (
+        <ChessView
+          mode="offline"
+          currentUserId={playerId}
+          onExitGame={() => setOfflineGame('none')}
+          onBalanceUpdated={withRewards ? () => void refreshUser() : undefined}
+        />
+      ) : offlineGame === 'tictactoe' ? (
+        <TicTacToeView
+          mode="offline"
+          currentUserId={playerId}
+          onExitGame={() => setOfflineGame('none')}
+          onBalanceUpdated={withRewards ? () => void refreshUser() : undefined}
+        />
+      ) : (
+        <div style={{ display: 'grid', gap: 16 }}>
+          <div>
+            <h1 className="fz-display" style={{ margin: 0, fontSize: '2rem' }}>Offline AI Arena</h1>
+            <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
+              Practice Chess and Tic-Tac-Toe immediately against built-in multi-difficulty AI engines.
+            </p>
+          </div>
+          <div className="fz-grid-2">
+            <LiquidGlassCard className="fz-card-pad fz-hover-lift" style={{ display: 'grid', gap: 12 }}>
+              <img src="/assets/frenzo/symbol-chess.png" alt="Offline Chess" style={{ width: 64, height: 64 }} />
+              <h2 className="fz-display" style={{ margin: 0 }}>Chess vs AI</h2>
+              <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
+                Beginner, Intermediate, and Advanced (3-ply Alpha-Beta Minimax) AI levels.
+              </p>
+              <LiquidGlassButton variant="primary" onClick={() => setOfflineGame('chess')}>
+                Play Chess Offline
+              </LiquidGlassButton>
+            </LiquidGlassCard>
+
+            <LiquidGlassCard className="fz-card-pad fz-hover-lift" style={{ display: 'grid', gap: 12 }}>
+              <img src="/assets/frenzo/symbol-tictactoe.png" alt="Offline Tic Tac Toe" style={{ width: 64, height: 64 }} />
+              <h2 className="fz-display" style={{ margin: 0 }}>Tic-Tac-Toe vs AI</h2>
+              <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
+                Easy, Medium, and unbeatable Hard Minimax AI opponent.
+              </p>
+              <LiquidGlassButton variant="secondary" onClick={() => setOfflineGame('tictactoe')}>
+                Play Tic-Tac-Toe Offline
+              </LiquidGlassButton>
+            </LiquidGlassCard>
+          </div>
+        </div>
+      )}
+    </Suspense>
+  );
+
   return (
     <>
       <LiquidGlassCanvas />
@@ -182,12 +236,36 @@ export function App() {
               <LiquidGlassButton variant="glass" style={{ width: 'fit-content' }} onClick={() => setGuestDownloads(false)}>
                 ← Back to Login
               </LiquidGlassButton>
-              <DownloadCenterView />
+              <Suspense fallback={<LiquidGlassCard className="fz-card-pad">Loading Download Center...</LiquidGlassCard>}>
+                <DownloadCenterView />
+              </Suspense>
+            </div>
+          ) : guestOffline ? (
+            <div style={{ maxWidth: 1120, margin: '0 auto', padding: 24, display: 'grid', gap: 18 }}>
+              <LiquidGlassButton
+                variant="glass"
+                style={{ width: 'fit-content' }}
+                onClick={() => {
+                  setGuestOffline(false);
+                  setOfflineGame('none');
+                }}
+              >
+                ← Back to Login
+              </LiquidGlassButton>
+              {renderOfflineArena('guest-offline', false)}
             </div>
           ) : (
             <AuthScreen
-              onAuthenticated={(u) => setUser(u)}
+              onAuthenticated={(u) => {
+                setGuestOffline(false);
+                setGuestDownloads(false);
+                setUser(u);
+              }}
               onOpenDownloads={() => setGuestDownloads(true)}
+              onOpenOffline={() => {
+                setOfflineGame('none');
+                setGuestOffline(true);
+              }}
             />
           )
         ) : (
@@ -241,132 +319,86 @@ export function App() {
                 </div>
               </LiquidGlassNavbar>
 
-              {section === 'online' && <OnlineRoomArena user={user} onBalanceUpdated={() => void refreshUser()} />}
+              <Suspense fallback={<LiquidGlassCard className="fz-card-pad">Loading view...</LiquidGlassCard>}>
+                {section === 'online' && <OnlineRoomArena user={user} onBalanceUpdated={() => void refreshUser()} />}
 
-              {section === 'offline' && (
-                offlineGame === 'chess' ? (
-                  <ChessView
-                    mode="offline"
-                    currentUserId={user.id}
-                    onExitGame={() => setOfflineGame('none')}
-                    onBalanceUpdated={() => void refreshUser()}
-                  />
-                ) : offlineGame === 'tictactoe' ? (
-                  <TicTacToeView
-                    mode="offline"
-                    currentUserId={user.id}
-                    onExitGame={() => setOfflineGame('none')}
-                    onBalanceUpdated={() => void refreshUser()}
-                  />
-                ) : (
-                  <div style={{ display: 'grid', gap: 16 }}>
-                    <div>
-                      <h1 className="fz-display" style={{ margin: 0, fontSize: '2rem' }}>Offline AI Arena</h1>
-                      <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
-                        Practice Chess and Tic-Tac-Toe immediately against built-in multi-difficulty AI engines.
-                      </p>
-                    </div>
+                {section === 'offline' && renderOfflineArena(user.id, true)}
+
+                {section === 'messages' && <MessagingCenter user={user} />}
+
+                {section === 'friends' && (
+                  <div style={{ display: 'grid', gap: 18 }}>
+                    <h1 className="fz-display" style={{ margin: 0, fontSize: '2rem' }}>Friends & Online Players</h1>
                     <div className="fz-grid-2">
-                      <LiquidGlassCard className="fz-card-pad fz-hover-lift" style={{ display: 'grid', gap: 12 }}>
-                        <img src="/assets/frenzo/symbol-chess.png" alt="Offline Chess" style={{ width: 64, height: 64 }} />
-                        <h2 className="fz-display" style={{ margin: 0 }}>Chess vs AI</h2>
-                        <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
-                          Beginner, Intermediate, and Advanced (3-ply Alpha-Beta Minimax) AI levels.
-                        </p>
-                        <LiquidGlassButton variant="primary" onClick={() => setOfflineGame('chess')}>
-                          Play Chess Offline
-                        </LiquidGlassButton>
+                      <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 10 }}>
+                        <h2 className="fz-display" style={{ margin: 0 }}>Your Friends & Requests</h2>
+                        {friendsData.length === 0 && <p style={{ color: 'var(--fz-text-muted)' }}>No friends added yet.</p>}
+                        {friendsData.map((f) => (
+                          <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 12, border: '1px solid var(--fz-border)' }}>
+                            <div>
+                              <strong>{f.display_name}</strong>
+                              <div className="fz-mono" style={{ fontSize: '0.78rem', color: 'var(--fz-text-muted)' }}>
+                                @{f.username} • {f.online_status}
+                              </div>
+                            </div>
+                            {f.status === 'pending' && f.addressee_id === user.id ? (
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                <LiquidGlassButton size="sm" variant="primary" onClick={() => void apiRequest(`/api/v1/friends/${f.id}/respond`, { method: 'POST', body: JSON.stringify({ action: 'accept' }) }).then(loadFriendsAndDirectory)}>Accept</LiquidGlassButton>
+                                <LiquidGlassButton size="sm" variant="danger" onClick={() => void apiRequest(`/api/v1/friends/${f.id}/respond`, { method: 'POST', body: JSON.stringify({ action: 'decline' }) }).then(loadFriendsAndDirectory)}>Decline</LiquidGlassButton>
+                              </div>
+                            ) : (
+                              <span className="fz-pill">{f.status}</span>
+                            )}
+                          </div>
+                        ))}
                       </LiquidGlassCard>
 
-                      <LiquidGlassCard className="fz-card-pad fz-hover-lift" style={{ display: 'grid', gap: 12 }}>
-                        <img src="/assets/frenzo/symbol-tictactoe.png" alt="Offline Tic Tac Toe" style={{ width: 64, height: 64 }} />
-                        <h2 className="fz-display" style={{ margin: 0 }}>Tic-Tac-Toe vs AI</h2>
-                        <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
-                          Easy, Medium, and unbeatable Hard Minimax AI opponent.
-                        </p>
-                        <LiquidGlassButton variant="secondary" onClick={() => setOfflineGame('tictactoe')}>
-                          Play Tic-Tac-Toe Offline
-                        </LiquidGlassButton>
+                      <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 10 }}>
+                        <h2 className="fz-display" style={{ margin: 0 }}>Active FRENZO Players</h2>
+                        {onlineDirectory.map((p) => (
+                          <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 12, border: '1px solid var(--fz-border)' }}>
+                            <div>
+                              <strong>{p.display_name}</strong>
+                              <div className="fz-mono" style={{ fontSize: '0.78rem', color: 'var(--fz-text-muted)' }}>
+                                {p.player_id} • {p.online_status}
+                              </div>
+                            </div>
+                            <LiquidGlassButton
+                              size="sm"
+                              variant="glass"
+                              onClick={() =>
+                                void apiRequest('/api/v1/friends/request', {
+                                  method: 'POST',
+                                  body: JSON.stringify({ userId: p.id }),
+                                }).then(loadFriendsAndDirectory)
+                              }
+                            >
+                              Add Friend
+                            </LiquidGlassButton>
+                          </div>
+                        ))}
                       </LiquidGlassCard>
                     </div>
                   </div>
-                )
-              )}
+                )}
 
-              {section === 'messages' && <MessagingCenter user={user} />}
-
-              {section === 'friends' && (
-                <div style={{ display: 'grid', gap: 18 }}>
-                  <h1 className="fz-display" style={{ margin: 0, fontSize: '2rem' }}>Friends & Online Players</h1>
-                  <div className="fz-grid-2">
-                    <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 10 }}>
-                      <h2 className="fz-display" style={{ margin: 0 }}>Your Friends & Requests</h2>
-                      {friendsData.length === 0 && <p style={{ color: 'var(--fz-text-muted)' }}>No friends added yet.</p>}
-                      {friendsData.map((f) => (
-                        <div key={f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 12, border: '1px solid var(--fz-border)' }}>
-                          <div>
-                            <strong>{f.display_name}</strong>
-                            <div className="fz-mono" style={{ fontSize: '0.78rem', color: 'var(--fz-text-muted)' }}>
-                              @{f.username} • {f.online_status}
-                            </div>
-                          </div>
-                          {f.status === 'pending' && f.addressee_id === user.id ? (
-                            <div style={{ display: 'flex', gap: 6 }}>
-                              <LiquidGlassButton size="sm" variant="primary" onClick={() => void apiRequest(`/api/v1/friends/${f.id}/respond`, { method: 'POST', body: JSON.stringify({ action: 'accept' }) }).then(loadFriendsAndDirectory)}>Accept</LiquidGlassButton>
-                              <LiquidGlassButton size="sm" variant="danger" onClick={() => void apiRequest(`/api/v1/friends/${f.id}/respond`, { method: 'POST', body: JSON.stringify({ action: 'decline' }) }).then(loadFriendsAndDirectory)}>Decline</LiquidGlassButton>
-                            </div>
-                          ) : (
-                            <span className="fz-pill">{f.status}</span>
-                          )}
-                        </div>
-                      ))}
-                    </LiquidGlassCard>
-
-                    <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 10 }}>
-                      <h2 className="fz-display" style={{ margin: 0 }}>Active FRENZO Players</h2>
-                      {onlineDirectory.map((p) => (
-                        <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 12, border: '1px solid var(--fz-border)' }}>
-                          <div>
-                            <strong>{p.display_name}</strong>
-                            <div className="fz-mono" style={{ fontSize: '0.78rem', color: 'var(--fz-text-muted)' }}>
-                              {p.player_id} • {p.online_status}
-                            </div>
-                          </div>
-                          <LiquidGlassButton
-                            size="sm"
-                            variant="glass"
-                            onClick={() =>
-                              void apiRequest('/api/v1/friends/request', {
-                                method: 'POST',
-                                body: JSON.stringify({ userId: p.id }),
-                              }).then(loadFriendsAndDirectory)
-                            }
-                          >
-                            Add Friend
-                          </LiquidGlassButton>
-                        </div>
-                      ))}
-                    </LiquidGlassCard>
-                  </div>
-                </div>
-              )}
-
-              {section === 'profile' && <ProfileView user={user} onUserUpdated={setUser} />}
-              {section === 'settings' && (
-                <SettingsView
-                  user={user}
-                  activePalette={palette}
-                  onPaletteChange={(m, mode, adapt) => void handlePaletteChange(m, mode, adapt)}
-                  onUserUpdated={setUser}
-                  onLoggedOut={() => {
-                    setUser(null);
-                    setSection('online');
-                    setOfflineGame('none');
-                  }}
-                />
-              )}
-              {section === 'downloads' && <DownloadCenterView />}
-              {section === 'monitoring' && <MonitoringView />}
+                {section === 'profile' && <ProfileView user={user} onUserUpdated={setUser} />}
+                {section === 'settings' && (
+                  <SettingsView
+                    user={user}
+                    activePalette={palette}
+                    onPaletteChange={(m, mode, adapt) => void handlePaletteChange(m, mode, adapt)}
+                    onUserUpdated={setUser}
+                    onLoggedOut={() => {
+                      setUser(null);
+                      setSection('online');
+                      setOfflineGame('none');
+                    }}
+                  />
+                )}
+                {section === 'downloads' && <DownloadCenterView />}
+                {section === 'monitoring' && <MonitoringView />}
+              </Suspense>
             </main>
 
             {/* Mobile Bottom Navigation (Primary 5 tabs + More Drawer for Profile, Settings, Downloads, Servers) */}

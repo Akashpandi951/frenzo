@@ -27,14 +27,20 @@ function formatMb(bytes: number): string {
 
 export function DownloadCenterView() {
   const [manifest, setManifest] = useState<DownloadManifest | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const currentPlatform = detectPlatform();
 
-  useEffect(() => {
+  function loadManifest() {
+    setLoadError('');
     void apiRequest<DownloadManifest>('/api/v1/downloads/manifest')
       .then(setManifest)
-      .catch(() => {});
+      .catch((e) => setLoadError((e as Error).message || 'Could not load release manifest.'));
+  }
+
+  useEffect(() => {
+    loadManifest();
   }, []);
 
   async function downloadVerifiedBinary(pkg: PlatformPkg, key: string) {
@@ -83,7 +89,19 @@ export function DownloadCenterView() {
       </div>
 
       {!manifest ? (
-        <LiquidGlassCard className="fz-card-pad">Loading verified release manifest...</LiquidGlassCard>
+        loadError ? (
+          <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 12 }}>
+            <strong style={{ color: 'var(--fz-warning)' }}>Backend Server Not Connected</strong>
+            <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>
+              {loadError} Configure your live FRENZO backend URL from the login screen under Server Settings to fetch native APK &amp; EXE builds.
+            </p>
+            <LiquidGlassButton size="sm" variant="glass" style={{ width: 'fit-content' }} onClick={loadManifest}>
+              Retry Manifest
+            </LiquidGlassButton>
+          </LiquidGlassCard>
+        ) : (
+          <LiquidGlassCard className="fz-card-pad">Loading verified release manifest...</LiquidGlassCard>
+        )
       ) : (
         <div className="fz-grid-2">
           {/* Android APK Card */}

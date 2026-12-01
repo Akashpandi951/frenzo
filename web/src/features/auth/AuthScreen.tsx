@@ -7,9 +7,10 @@ import type { UserProfile } from '../../types/frenzo';
 interface AuthScreenProps {
   onAuthenticated: (user: UserProfile) => void;
   onOpenDownloads?: () => void;
+  onOpenOffline?: () => void;
 }
 
-export function AuthScreen({ onAuthenticated, onOpenDownloads }: AuthScreenProps) {
+export function AuthScreen({ onAuthenticated, onOpenDownloads, onOpenOffline }: AuthScreenProps) {
   const [showSplash, setShowSplash] = useState(true);
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [loading, setLoading] = useState(false);
@@ -40,7 +41,7 @@ export function AuthScreen({ onAuthenticated, onOpenDownloads }: AuthScreenProps
   const [serverUrlInput, setServerUrlInput] = useState(() => getApiBase() || window.location.origin);
 
   useEffect(() => {
-    const t = setTimeout(() => setShowSplash(false), 1150);
+    const t = setTimeout(() => setShowSplash(false), 250);
     return () => clearTimeout(t);
   }, []);
 
@@ -209,6 +210,11 @@ export function AuthScreen({ onAuthenticated, onOpenDownloads }: AuthScreenProps
             <LiquidGlassButton variant="glass" size="sm" onClick={() => setShowServerConfig((v) => !v)}>
               <Server size={14} /> Server ({detectPlatform().toUpperCase()})
             </LiquidGlassButton>
+            {onOpenOffline && (
+              <LiquidGlassButton variant="secondary" size="sm" onClick={onOpenOffline}>
+                Play Offline AI (Chess / TTT)
+              </LiquidGlassButton>
+            )}
             {onOpenDownloads && (
               <LiquidGlassButton variant="glass" size="sm" onClick={onOpenDownloads}>
                 Download Android APK / Windows EXE

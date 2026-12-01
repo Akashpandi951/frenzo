@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Crown, DoorOpen, Play, Plus, RefreshCw, Shield, UserPlus, Users, X } from 'lucide-react';
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassModal, LiquidGlassSearchBar } from '../../components/liquid-glass/LiquidGlass';
 import { apiRequest, getWsUrl, loadTokens } from '../../services/api';
+import { createReconnectingWs } from '../../services/wsReconnect';
 import type { RoomSnapshot, UserProfile } from '../../types/frenzo';
-import { ChessView } from '../games/chess/ChessView';
-import { TicTacToeView } from '../games/tictactoe/TicTacToeView';
-import { TruthOrDareView } from '../games/truthordare/TruthOrDareView';
+
+const ChessView = lazy(() => import('../games/chess/ChessView').then((m) => ({ default: m.ChessView })));
+const TicTacToeView = lazy(() => import('../games/tictactoe/TicTacToeView').then((m) => ({ default: m.TicTacToeView })));
+const TruthOrDareView = lazy(() => import('../games/truthordare/TruthOrDareView').then((m) => ({ default: m.TruthOrDareView })));
 
 interface OnlineRoomArenaProps {
   user: UserProfile;
@@ -24,6 +26,8 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
   const [foundUsers, setFoundUsers] = useState<Array<{ id: string; player_id: string; username: string; display_name: string; online_status: string }>>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const onBalanceUpdatedRef = useRef(onBalanceUpdated);
+  onBalanceUpdatedRef.current = onBalanceUpdated;
 
   // Recover active room if user refreshed or reconnected
   useEffect(() => {
@@ -37,22 +41,16 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
   // Connect WebSocket to Server 2 whenever in an active room
   useEffect(() => {
     if (!room?.id) return;
-    const tokens = loadTokens();
-    if (!tokens?.accessToken) return;
+    const activeRoomId = room.id;
 
-    let closedByCleanup = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const connect = () => {
-      const ws = new WebSocket(getWsUrl('/ws/game', tokens.accessToken));
-      wsRef.current = ws;
-
-      ws.onopen = () => {
+    const conn = createReconnectingWs({
+      path: '/ws/game',
+      onOpen: (ws) => {
+        wsRef.current = ws;
         setWsConnected(true);
-        ws.send(JSON.stringify({ action: 'room:subscribe', data: { roomId: room.id } }));
-      };
-
-      ws.onmessage = (ev) => {
+        ws.send(JSON.stringify({ action: 'room:subscribe', data: { roomId: activeRoomId } }));
+      },
+      onMessage: (ev) => {
         try {
           const msg = JSON.parse(ev.data) as { event: string; payload: any };
           if (msg.event === 'room:snapshot' || msg.event === 'room:updated' || msg.event === 'game:started') {
@@ -63,7 +61,7 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
                 ? { ...prev, activeGame: { ...prev.activeGame, seq: msg.payload.seq, state: msg.payload.state } }
                 : prev,
             );
-            onBalanceUpdated();
+            onBalanceUpdatedRef.current();
           } else if (msg.event === 'game:ended_to_room') {
             setRoom(msg.payload.room);
             setNotice(msg.payload.message || 'Returned to game selection.');
@@ -82,24 +80,17 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
         } catch {
           // ignore
         }
-      };
-
-      ws.onclose = () => {
+      },
+      onClose: () => {
         setWsConnected(false);
-        if (!closedByCleanup) {
-          reconnectTimer = setTimeout(connect, 1800);
-        }
-      };
-    };
+      },
+    });
 
-    connect();
     return () => {
-      closedByCleanup = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      wsRef.current?.close();
+      conn.dispose();
       wsRef.current = null;
     };
-  }, [room?.id, onBalanceUpdated]);
+  }, [room?.id]);
 
   function sendGameWs(action: string, data: Record<string, unknown> = {}) {
     if (!room?.id || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -275,37 +266,39 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
           </div>
         </div>
 
-        {room.activeGame.gameType === 'chess' && (
-          <ChessView
-            mode="online"
-            currentUserId={user.id}
-            members={room.members}
-            onlineState={room.activeGame.state as any}
-            onOnlineAction={(a, d) => sendGameWs(a, d)}
-            onExitGame={() => sendGameWs('game:exit')}
-            onExitRoom={() => sendGameWs('room:exit')}
-          />
-        )}
-        {room.activeGame.gameType === 'tictactoe' && (
-          <TicTacToeView
-            mode="online"
-            currentUserId={user.id}
-            members={room.members}
-            onlineState={room.activeGame.state as any}
-            onOnlineAction={(a, d) => sendGameWs(a, d)}
-            onExitGame={() => sendGameWs('game:exit')}
-            onExitRoom={() => sendGameWs('room:exit')}
-          />
-        )}
-        {room.activeGame.gameType === 'truth_or_dare' && (
-          <TruthOrDareView
-            currentUserId={user.id}
-            state={room.activeGame.state as any}
-            onAction={(a, d) => sendGameWs(a, d)}
-            onExitGame={() => sendGameWs('game:exit')}
-            onExitRoom={() => sendGameWs('room:exit')}
-          />
-        )}
+        <Suspense fallback={<LiquidGlassCard className="fz-card-pad">Loading game engine...</LiquidGlassCard>}>
+          {room.activeGame.gameType === 'chess' && (
+            <ChessView
+              mode="online"
+              currentUserId={user.id}
+              members={room.members}
+              onlineState={room.activeGame.state as any}
+              onOnlineAction={(a, d) => sendGameWs(a, d)}
+              onExitGame={() => sendGameWs('game:exit')}
+              onExitRoom={() => sendGameWs('room:exit')}
+            />
+          )}
+          {room.activeGame.gameType === 'tictactoe' && (
+            <TicTacToeView
+              mode="online"
+              currentUserId={user.id}
+              members={room.members}
+              onlineState={room.activeGame.state as any}
+              onOnlineAction={(a, d) => sendGameWs(a, d)}
+              onExitGame={() => sendGameWs('game:exit')}
+              onExitRoom={() => sendGameWs('room:exit')}
+            />
+          )}
+          {room.activeGame.gameType === 'truth_or_dare' && (
+            <TruthOrDareView
+              currentUserId={user.id}
+              state={room.activeGame.state as any}
+              onAction={(a, d) => sendGameWs(a, d)}
+              onExitGame={() => sendGameWs('game:exit')}
+              onExitRoom={() => sendGameWs('room:exit')}
+            />
+          )}
+        </Suspense>
       </div>
     );
   }

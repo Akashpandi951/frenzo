@@ -220,7 +220,17 @@ export function createGatewayServer() {
   app.use('/api/comm', proxyHttpToPool(s3Pool));
 
   if (fs.existsSync(config.paths.webDistDir)) {
-    app.use(express.static(config.paths.webDistDir, { maxAge: '1d', index: 'index.html' }));
+    app.use(
+      express.static(config.paths.webDistDir, {
+        maxAge: '1d',
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`) && !filePath.includes(`${path.sep}frenzo${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(config.paths.webDistDir, 'index.html'));
     });

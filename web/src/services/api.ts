@@ -67,7 +67,7 @@ export function saveTokens(tokens: AuthTokens | null) {
 
 let refreshPromise: Promise<AuthTokens | null> | null = null;
 
-async function refreshAccessToken(): Promise<AuthTokens | null> {
+export async function refreshAccessToken(): Promise<AuthTokens | null> {
   if (refreshPromise) return refreshPromise;
   const current = loadTokens();
   if (!current?.refreshToken) return null;
@@ -115,10 +115,15 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     }
   }
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
     const msg = data?.error?.message || `Request failed (${res.status})`;
     throw new Error(msg);
+  }
+  if (!isJson) {
+    throw new Error('FRENZO backend server is unreachable or not configured on this host.');
   }
   return data as T;
 }

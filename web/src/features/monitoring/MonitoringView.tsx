@@ -6,6 +6,7 @@ import { apiRequest } from '../../services/api';
 export function MonitoringView() {
   const [data, setData] = useState<any>(null);
   const [gateway, setGateway] = useState<any>(null);
+  const [loadError, setLoadError] = useState('');
 
   async function refresh() {
     try {
@@ -15,18 +16,41 @@ export function MonitoringView() {
       ]);
       setData(m);
       setGateway(g);
-    } catch {
-      // ignore
+      setLoadError('');
+    } catch (e) {
+      setLoadError((e as Error).message || 'Unable to reach FRENZO telemetry.');
     }
   }
 
   useEffect(() => {
     void refresh();
-    const t = setInterval(refresh, 4000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refresh();
+    }, 4000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
-  if (!data) return <LiquidGlassCard className="fz-card-pad">Loading live 3-server telemetry...</LiquidGlassCard>;
+  if (!data) {
+    if (loadError) {
+      return (
+        <LiquidGlassCard className="fz-card-pad" style={{ display: 'grid', gap: 10 }}>
+          <strong style={{ color: 'var(--fz-warning)' }}>Telemetry Unavailable</strong>
+          <p style={{ margin: 0, color: 'var(--fz-text-muted)' }}>{loadError}</p>
+          <LiquidGlassButton size="sm" variant="glass" style={{ width: 'fit-content' }} onClick={() => void refresh()}>
+            <RefreshCw size={14} /> Retry
+          </LiquidGlassButton>
+        </LiquidGlassCard>
+      );
+    }
+    return <LiquidGlassCard className="fz-card-pad">Loading live 3-server telemetry...</LiquidGlassCard>;
+  }
 
   const alerts: string[] = [];
   for (const s of data.servers || []) {
