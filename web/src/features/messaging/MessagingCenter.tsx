@@ -171,7 +171,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
   async function loadConversations() {
     try {
       const res = await apiRequest<{ conversations: ConversationItem[] }>('/api/comm/conversations');
-      setConversations(res.conversations);
+      setConversations((prev) => (JSON.stringify(prev) === JSON.stringify(res.conversations) ? prev : res.conversations));
     } catch {
       // ignore
     }
@@ -199,7 +199,25 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
             const isInActive = Boolean(current && incoming.conversation_id === current.id);
             if (isInActive && current) {
               const decrypted = await tryDecrypt(incoming, current.peer_e2ee_public_key);
-              setMessages((prev) => (prev.some((m) => m.id === decrypted.id) ? prev : [...prev, decrypted]));
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === decrypted.id)) return prev;
+                let removed = false;
+                const incomingText = decrypted.decryptedBody ?? decrypted.body;
+                const filtered = prev.filter((m) => {
+                  if (
+                    !removed &&
+                    m.id.startsWith('optimistic-') &&
+                    m.sender_id === user.id &&
+                    decrypted.sender_id === user.id &&
+                    (m.decryptedBody ?? m.body) === incomingText
+                  ) {
+                    removed = true;
+                    return false;
+                  }
+                  return true;
+                });
+                return [...filtered, decrypted];
+              });
               if (incoming.sender_id !== user.id && ws?.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ action: 'comm:read', data: { conversationId: current.id } }));
               }
@@ -301,32 +319,70 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     };
   }, [user.id]);
 
-  // Adaptive HTTP-sync polling when WebSocket upgrades are unsupported (e.g. Vercel Serverless)
+  // Adaptive non-overlapping HTTP-sync polling when WebSocket upgrades are unsupported (e.g. Vercel Serverless)
   useEffect(() => {
     if (commStatus !== 'http-sync') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const syncChats = async () => {
-      if (document.visibilityState === 'hidden') return;
-      await loadConversations();
-      const current = activeConvRef.current;
-      if (current) {
-        try {
-          const res = await apiRequest<{ messages: ChatMessage[] }>(`/api/comm/conversations/${current.id}/messages`);
-          const decrypted = await Promise.all(res.messages.map((m) => tryDecrypt(m, current.peer_e2ee_public_key)));
-          setMessages(decrypted);
-        } catch {
-          // ignore
+      if (cancelled) return;
+      if (document.visibilityState !== 'hidden') {
+        await loadConversations();
+        const current = activeConvRef.current;
+        if (current && !cancelled) {
+          try {
+            const res = await apiRequest<{ messages: ChatMessage[] }>(`/api/comm/conversations/${current.id}/messages`);
+            const decrypted = await Promise.all(res.messages.map((m) => tryDecrypt(m, current.peer_e2ee_public_key)));
+            if (!cancelled && activeConvRef.current?.id === current.id) {
+              setMessages((prev) => {
+                const pending = prev.filter((m) => m.id.startsWith('optimistic-'));
+                const existingServer = prev.filter((m) => !m.id.startsWith('optimistic-'));
+                const sig = (list: ChatMessage[]) =>
+                  list
+                    .map((m) => `${m.id}:${m.edited_at ?? ''}:${m.deleted_at ?? ''}:${m.read_at ?? ''}:${m.delivered_at ?? ''}`)
+                    .join('|');
+                if (sig(existingServer) === sig(decrypted)) return prev;
+                const remainingPending = pending.filter(
+                  (p) =>
+                    !decrypted.some(
+                      (d) =>
+                        d.sender_id === user.id &&
+                        d.created_at >= p.created_at - 5000 &&
+                        (d.decryptedBody ?? d.body) === (p.decryptedBody ?? p.body),
+                    ),
+                );
+                return [...decrypted, ...remainingPending];
+              });
+            }
+          } catch {
+            // ignore
+          }
         }
       }
+      if (!cancelled) {
+        const delay = document.visibilityState === 'hidden' ? 2500 : 1100;
+        timer = setTimeout(() => void syncChats(), delay);
+      }
     };
-    const timer = setInterval(() => void syncChats(), 2500);
-    document.addEventListener('visibilitychange', syncChats);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', syncChats);
-    };
-  }, [commStatus]);
 
-  async function sendCommAction(action: string, data: Record<string, unknown>) {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !cancelled) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => void syncChats(), 0);
+      }
+    };
+
+    timer = setTimeout(() => void syncChats(), 1100);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [commStatus, user.id]);
+
+  async function sendCommAction(action: string, data: Record<string, unknown>, optimisticId?: string) {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ action, data }));
       return;
@@ -340,7 +396,10 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     if (res.message && current && res.message.conversation_id === current.id) {
       const dec = await tryDecrypt(res.message, current.peer_e2ee_public_key);
       if (action === 'comm:send') {
-        setMessages((prev) => (prev.some((m) => m.id === dec.id) ? prev : [...prev, dec]));
+        setMessages((prev) => {
+          const withoutOpt = optimisticId ? prev.filter((m) => m.id !== optimisticId) : prev;
+          return withoutOpt.some((m) => m.id === dec.id) ? withoutOpt : [...withoutOpt, dec];
+        });
       } else if (action === 'comm:edit' || action === 'comm:delete') {
         setMessages((prev) => prev.map((m) => (m.id === dec.id ? dec : m)));
       }
@@ -425,35 +484,79 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     e.preventDefault();
     if (!activeConv || !textInput.trim()) return;
     const raw = textInput.trim();
+    const targetConv = activeConv;
+    const targetReply = replyTo;
 
     if (editingMsg) {
-      await sendCommAction('comm:edit', { messageId: editingMsg.id, body: raw });
+      const targetEdit = editingMsg;
       setEditingMsg(null);
       setTextInput('');
+      try {
+        await sendCommAction('comm:edit', { messageId: targetEdit.id, body: raw });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to edit message');
+      }
       return;
     }
 
-    let body = raw;
-    let encrypted = false;
-    let iv: string | null = null;
-    if (e2eeEnabled && activeConv.peer_e2ee_public_key) {
-      const enc = await encryptMessageForPeer(raw, activeConv.peer_e2ee_public_key);
-      body = enc.ciphertext;
-      iv = enc.iv;
-      encrypted = true;
-    }
+    const optimisticId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = Date.now();
+    const optimisticMsg: ChatMessage = {
+      id: optimisticId,
+      conversation_id: targetConv.id,
+      sender_id: user.id,
+      recipient_id: targetConv.peer_id,
+      msg_type: 'text',
+      body: raw,
+      decryptedBody: raw,
+      encrypted: e2eeEnabled && targetConv.peer_e2ee_public_key ? 1 : 0,
+      iv: null,
+      media_id: null,
+      media_meta_json: null,
+      reply_to_id: targetReply?.id || null,
+      edited_at: null,
+      deleted_at: null,
+      delivered_at: null,
+      read_at: null,
+      created_at: now,
+    };
 
-    await sendCommAction('comm:send', {
-      conversationId: activeConv.id,
-      msgType: 'text',
-      body,
-      encrypted,
-      iv,
-      replyToId: replyTo?.id || null,
-    });
+    // Instant UI feedback: clear input and append optimistic bubble immediately
+    setError('');
     setTextInput('');
     setReplyTo(null);
-    void sendCommAction('comm:typing', { conversationId: activeConv.id, typing: false });
+    setMessages((prev) => [...prev, optimisticMsg]);
+
+    try {
+      let body = raw;
+      let encrypted = false;
+      let iv: string | null = null;
+      if (e2eeEnabled && targetConv.peer_e2ee_public_key) {
+        const enc = await encryptMessageForPeer(raw, targetConv.peer_e2ee_public_key);
+        body = enc.ciphertext;
+        iv = enc.iv;
+        encrypted = true;
+      }
+
+      await sendCommAction(
+        'comm:send',
+        {
+          conversationId: targetConv.id,
+          msgType: 'text',
+          body,
+          encrypted,
+          iv,
+          replyToId: targetReply?.id || null,
+        },
+        optimisticId,
+      );
+      void sendCommAction('comm:typing', { conversationId: targetConv.id, typing: false });
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      setTextInput(raw);
+      setReplyTo(targetReply);
+      setError(err instanceof Error ? err.message : 'Failed to send message');
+    }
   }
 
   async function uploadMediaBlob(blob: Blob, fileName: string, mimeType: string) {

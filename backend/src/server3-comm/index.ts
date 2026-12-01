@@ -39,6 +39,21 @@ function pushToUser(userId: string, event: string, payload: unknown) {
   for (const sock of set) sendWs(sock, event, payload);
 }
 
+/** Broadcasts a message event to both participants and echoes to non-socket callers (e.g. HTTP-sync). */
+function broadcastMessageEvent(
+  actorWs: CommSocket,
+  senderId: string,
+  recipientId: string,
+  event: 'comm:message' | 'comm:message_updated',
+  payload: unknown,
+) {
+  pushToUser(senderId, event, payload);
+  pushToUser(recipientId, event, payload);
+  if (!activeCommSockets.get(senderId)?.has(actorWs)) {
+    sendWs(actorWs, event, payload);
+  }
+}
+
 function isBlockedBetween(uidA: string, uidB: string): boolean {
   const db = getDb();
   const rows = db.prepare(`SELECT user_id, privacy_json FROM user_settings WHERE user_id IN (?, ?)`).all(uidA, uidB) as Array<{
@@ -436,8 +451,7 @@ export function createServer3App() {
       );
 
       const saved = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(msgId);
-      pushToUser(uid, 'comm:message', saved);
-      pushToUser(recipientId, 'comm:message', saved);
+      broadcastMessageEvent(ws, uid, recipientId, 'comm:message', saved);
       return;
     }
 
@@ -475,8 +489,7 @@ export function createServer3App() {
       if (!msg || !nextBody) return;
       db.prepare(`UPDATE messages SET body = ?, edited_at = ? WHERE id = ?`).run(nextBody, now, msgId);
       const updated = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(msgId);
-      pushToUser(uid, 'comm:message_updated', updated);
-      pushToUser(msg.recipient_id, 'comm:message_updated', updated);
+      broadcastMessageEvent(ws, uid, msg.recipient_id, 'comm:message_updated', updated);
       return;
     }
 
@@ -488,8 +501,7 @@ export function createServer3App() {
       if (!msg) return;
       db.prepare(`UPDATE messages SET deleted_at = ?, body = '' WHERE id = ?`).run(now, msgId);
       const updated = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(msgId);
-      pushToUser(uid, 'comm:message_updated', updated);
-      pushToUser(msg.recipient_id, 'comm:message_updated', updated);
+      broadcastMessageEvent(ws, uid, msg.recipient_id, 'comm:message_updated', updated);
       return;
     }
 

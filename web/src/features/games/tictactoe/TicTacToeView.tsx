@@ -46,6 +46,11 @@ export function TicTacToeView({
   const [offlineResult, setOfflineResult] = useState<string | null>(null);
   const [offlineScores, setOfflineScores] = useState({ you: 0, ai: 0, draws: 0 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pendingCell, setPendingCell] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPendingCell(null);
+  }, [onlineState?.board, onlineState?.turnSymbol, onlineState?.round]);
 
   useEffect(() => {
     notifyNativeFullscreen(isFullscreen);
@@ -60,12 +65,17 @@ export function TicTacToeView({
     };
   }, [isFullscreen]);
 
-  const activeBoard = mode === 'online' && onlineState ? onlineState.board : board;
-  const activeWinLine = mode === 'online' && onlineState ? onlineState.winningLine : winLine;
   const mySym = mode === 'online' && onlineState ? (onlineState.xPlayerId === currentUserId ? 'X' : 'O') : 'X';
+  const activeBoard =
+    mode === 'online' && onlineState
+      ? pendingCell !== null && onlineState.board[pendingCell] === null
+        ? onlineState.board.map((c, i) => (i === pendingCell ? mySym : c))
+        : onlineState.board
+      : board;
+  const activeWinLine = mode === 'online' && onlineState ? onlineState.winningLine : winLine;
   const isMyTurn =
     mode === 'online' && onlineState
-      ? onlineState.turnSymbol === mySym && !onlineState.result
+      ? onlineState.turnSymbol === mySym && !onlineState.result && pendingCell === null
       : turn === 'X' && !offlineResult;
 
   useEffect(() => {
@@ -106,6 +116,7 @@ export function TicTacToeView({
   function handleCell(idx: number) {
     if (!isMyTurn || activeBoard[idx] !== null) return;
     if (mode === 'online') {
+      setPendingCell(idx);
       onOnlineAction?.('ttt:move', { index: idx });
       return;
     }

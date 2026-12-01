@@ -122,8 +122,8 @@ app.get('/api/v1/downloads/manifest', (_req, res) => {
       fileName: 'frenzo-android.apk',
       downloadUrl: 'https://github.com/Akashpandi951/frenzo/releases/download/v1.0.0/frenzo-android.apk',
       available: true,
-      sizeBytes: 9349228,
-      sha256: '5f9c112a8c11b5a1ad34e5230f503436d28632673d433753c054636e3c4e1420',
+      sizeBytes: 9349277,
+      sha256: '90f55fcae98634231e0ae2b20d48e5d0e575be3afda62ac8821ce12427b3859b',
       releaseNotes: [
         'Unified FRENZO account across Android, Web, and Windows Desktop',
         'Real-time cross-platform Chess, Tic-Tac-Toe, and Truth or Dare',
@@ -143,7 +143,7 @@ app.get('/api/v1/downloads/manifest', (_req, res) => {
       downloadUrl: 'https://github.com/Akashpandi951/frenzo/releases/download/v1.0.0/frenzo-windows.exe',
       available: true,
       sizeBytes: 58083439,
-      sha256: '9436a8fd7181856cfd24a4b9fd40143f8224bace93412a3cf1508bdc29413f26',
+      sha256: '35862d4a6b5450ec12ca6a607bc35e188fd4b71dd3311b770f6fbe5692d738d3',
       releaseNotes: [
         'Native Windows Desktop shell powered by .NET 10 + WebView2 Chromium GPU pipeline',
         'Full WebGL2 optical Liquid Glass refraction & 60fps desktop board rendering',
@@ -167,7 +167,9 @@ app.use(async (req, res, next) => {
 
   await syncDbFromBlob();
 
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  const actionName = req.body && typeof req.body === 'object' ? String((req.body as Record<string, unknown>).action || '') : '';
+  const skipFlushAction = actionName === 'ping' || actionName === 'comm:typing';
+  if (!skipFlushAction && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     const origJson = res.json.bind(res);
     res.json = ((body: unknown) => {
       if (res.statusCode < 500) {

@@ -92,30 +92,51 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
     };
   }, [room?.id]);
 
-  // Adaptive HTTP-sync polling when WebSocket upgrades aren't supported (e.g. Vercel Serverless)
+  // Adaptive HTTP-sync chained polling when WebSocket upgrades aren't supported (e.g. Vercel Serverless)
   useEffect(() => {
     if (!room?.id || transportMode !== 'http-sync') return;
     const activeRoomId = room.id;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const syncNow = () => {
-      if (document.visibilityState === 'hidden') return;
-      void apiRequest<{ room: RoomSnapshot | null }>(`/api/game/rooms/${activeRoomId}`)
-        .then((res) => {
-          if (!res.room || res.room.status === 'closed') {
-            setNotice('Room closed.');
-            setRoom(null);
-            return;
-          }
-          setRoom(res.room);
-        })
-        .catch(() => {});
+    const schedule = (delay = 650) => {
+      if (disposed) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void syncNow();
+      }, delay);
     };
 
-    const timer = setInterval(syncNow, 1400);
-    document.addEventListener('visibilitychange', syncNow);
+    const syncNow = async () => {
+      if (disposed) return;
+      if (document.visibilityState === 'hidden') {
+        schedule(1500);
+        return;
+      }
+      try {
+        const res = await apiRequest<{ room: RoomSnapshot | null }>(`/api/game/rooms/${activeRoomId}`);
+        if (disposed) return;
+        if (!res.room || res.room.status === 'closed') {
+          setNotice('Room closed.');
+          setRoom(null);
+          return;
+        }
+        setRoom((prev) => (prev && JSON.stringify(prev) === JSON.stringify(res.room) ? prev : res.room));
+      } catch {
+        // ignore transient error
+      }
+      schedule(650);
+    };
+
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void syncNow();
+    };
+    schedule(650);
+    document.addEventListener('visibilitychange', onVis);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', syncNow);
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [room?.id, transportMode]);
 

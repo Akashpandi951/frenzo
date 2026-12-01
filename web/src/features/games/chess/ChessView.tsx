@@ -61,6 +61,11 @@ export function ChessView({
   const [promotionPick, setPromotionPick] = useState<'q' | 'r' | 'b' | 'n'>('q');
   const [nowTick, setNowTick] = useState(Date.now());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [optimisticFen, setOptimisticFen] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOptimisticFen(null);
+  }, [onlineState?.fen, onlineState?.moves.length, onlineState?.result]);
 
   useEffect(() => {
     notifyNativeFullscreen(isFullscreen);
@@ -81,7 +86,8 @@ export function ChessView({
     return () => clearInterval(t);
   }, [mode, onlineState?.result]);
 
-  const activeFen = mode === 'online' && onlineState ? onlineState.fen : offlineChess.fen();
+  const activeFen =
+    mode === 'online' && onlineState ? optimisticFen || onlineState.fen : offlineChess.fen();
   const chessView = useMemo(() => new Chess(activeFen), [activeFen]);
   const myColor: 'w' | 'b' =
     mode === 'online' && onlineState
@@ -105,7 +111,7 @@ export function ChessView({
 
   const isMyTurn =
     mode === 'online' && onlineState
-      ? onlineState.turn === myColor && !onlineState.result
+      ? onlineState.turn === myColor && !onlineState.result && !optimisticFen
       : chessView.turn() === 'w' && !offlineResult;
 
   // Offline AI response
@@ -137,6 +143,13 @@ export function ChessView({
     const piece = chessView.get(sq);
     if (selectedSq && legalTargets.has(sq)) {
       if (mode === 'online') {
+        try {
+          const preview = new Chess(activeFen);
+          preview.move({ from: selectedSq, to: sq, promotion: promotionPick });
+          setOptimisticFen(preview.fen());
+        } catch {
+          // ignore
+        }
         onOnlineAction?.('chess:move', { from: selectedSq, to: sq, promotion: promotionPick });
       } else {
         const next = new Chess(offlineChess.fen());

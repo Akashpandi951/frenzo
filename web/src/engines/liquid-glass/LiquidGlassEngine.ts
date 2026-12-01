@@ -73,13 +73,13 @@ class LiquidGlassEngine {
         antialias: false,
         powerPreference: 'high-performance',
       });
-      const dpr = Math.min(window.devicePixelRatio || 1, this.qualityTier === 'ultra' ? 2 : 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, this.qualityTier === 'ultra' ? 1.5 : 1);
       renderer.setPixelRatio(dpr);
       renderer.setSize(window.innerWidth, window.innerHeight, false);
       renderer.autoClear = false;
       this.renderer = renderer;
 
-      const fboScale = this.qualityTier === 'ultra' ? 0.75 : 0.5;
+      const fboScale = this.qualityTier === 'ultra' ? 0.65 : 0.45;
       this.fbo = new THREE.WebGLRenderTarget(
         Math.max(64, Math.floor(window.innerWidth * fboScale)),
         Math.max(64, Math.floor(window.innerHeight * fboScale)),
@@ -292,10 +292,10 @@ class LiquidGlassEngine {
     const w = window.innerWidth;
     const h = window.innerHeight;
     if (w < 16 || h < 16) return; // Guard when window is minimized on Windows
-    const dpr = Math.min(window.devicePixelRatio || 1, this.qualityTier === 'ultra' ? 2 : 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.qualityTier === 'ultra' ? 1.5 : 1);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
-    const fboScale = this.qualityTier === 'ultra' ? 0.75 : 0.5;
+    const fboScale = this.qualityTier === 'ultra' ? 0.65 : 0.45;
     this.fbo.setSize(Math.max(64, Math.floor(w * fboScale)), Math.max(64, Math.floor(h * fboScale)));
     this.backdropMat.uniforms.u_resolution.value.set(w, h);
     this.glassMat.uniforms.u_viewportPx.value.set(w * dpr, h * dpr);
@@ -317,12 +317,15 @@ class LiquidGlassEngine {
 
   private startLoop() {
     cancelAnimationFrame(this.rafId);
-    const tick = () => {
+    let lastFrameMs = 0;
+    const tick = (now: number) => {
       if (document.visibilityState === 'hidden') {
         this.rafId = 0;
         return;
       }
-      if (!this.reducedMotion || this.staticDirty) {
+      const minInterval = this.qualityTier === 'balanced' ? 32 : 0;
+      if ((!this.reducedMotion && now - lastFrameMs >= minInterval) || this.staticDirty) {
+        lastFrameMs = now;
         this.renderFrame();
         this.staticDirty = false;
       }
@@ -359,16 +362,22 @@ class LiquidGlassEngine {
     this.renderer.clear();
     this.renderer.render(this.backdropScene, this.backdropCam);
 
-    // 3. Refract each visible DOM glass surface over the FBO texture
+    // 3. Batch DOM rect reads before WebGL draw calls to avoid interleaved layout thrashing
     const dpr = this.renderer.getPixelRatio();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const drawList: Array<{ surface: RegisteredGlassSurface; rect: DOMRect }> = [];
     for (const surface of this.surfaces.values()) {
       if (!surface.visible || !surface.el.isConnected) continue;
       const rect = surface.el.getBoundingClientRect();
       if (rect.width < 4 || rect.height < 4) continue;
-      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) continue;
+      if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
+      drawList.push({ surface, rect });
+    }
 
+    const u = this.glassMat.uniforms;
+    for (const { surface, rect } of drawList) {
       const preset: LiquidGlassSettings = LIQUID_GLASS_PRESETS[surface.preset];
-      const u = this.glassMat.uniforms;
       u.u_rectPx.value.set(rect.left * dpr, rect.top * dpr, rect.width * dpr, rect.height * dpr);
       u.u_radiusPx.value = surface.radiusPx * dpr;
       u.u_ior.value = preset.refraction.ior;

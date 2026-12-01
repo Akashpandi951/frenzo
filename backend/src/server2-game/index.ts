@@ -310,11 +310,19 @@ export function createServer2App() {
   app.get('/api/game/rooms/:roomId', requireAuth, (req: AuthenticatedRequest, res) => {
     const roomId = String(req.params.roomId);
     const member = db
-      .prepare(`SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?`)
-      .get(roomId, req.auth!.sub);
+      .prepare(`SELECT last_seen_at FROM room_members WHERE room_id = ? AND user_id = ?`)
+      .get(roomId, req.auth!.sub) as { last_seen_at?: number } | undefined;
     if (!member) {
       res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Not a member of this private room.' } });
       return;
+    }
+    const now = Date.now();
+    if (!member.last_seen_at || now - member.last_seen_at > 3000) {
+      db.prepare(`UPDATE room_members SET connected = 1, last_seen_at = ? WHERE room_id = ? AND user_id = ?`).run(
+        now,
+        roomId,
+        req.auth!.sub,
+      );
     }
     res.json({ room: getRoomSnapshot(roomId) });
   });

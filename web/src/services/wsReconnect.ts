@@ -56,7 +56,9 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
   const connect = async () => {
     if (disposed || httpFallbackActive) return;
     const tokens = loadTokens();
-    if (!tokens?.accessToken) {
+    const isDefaultVercelHost =
+      window.location.hostname.endsWith('.vercel.app') && !localStorage.getItem('frenzo_server_url');
+    if (!tokens?.accessToken || isDefaultVercelHost) {
       httpFallbackActive = true;
       setStatus('http-sync');
       return;
