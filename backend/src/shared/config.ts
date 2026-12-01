@@ -16,6 +16,9 @@ function getSecret(envName: string): string {
   return crypto.createHash('sha256').update(`frenzo-dev-${envName}-${WORKSPACE_ROOT}`).digest('hex');
 }
 
+const DEFAULT_DB_PATH = process.env.VERCEL ? '/tmp/frenzo/frenzo.sqlite' : 'data/frenzo.sqlite';
+const DEFAULT_MEDIA_DIR = process.env.VERCEL ? '/tmp/frenzo/uploads' : 'data/uploads';
+
 export const config = {
   env: process.env.NODE_ENV || 'development',
   workspaceRoot: WORKSPACE_ROOT,
@@ -37,8 +40,8 @@ export const config = {
     internalService: getSecret('INTERNAL_SERVICE_SECRET'),
   },
   paths: {
-    db: path.resolve(BACKEND_ROOT, process.env.FRENZO_DB_PATH || 'data/frenzo.sqlite'),
-    mediaDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_MEDIA_DIR || 'data/uploads'),
+    db: path.resolve(BACKEND_ROOT, process.env.FRENZO_DB_PATH || DEFAULT_DB_PATH),
+    mediaDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_MEDIA_DIR || DEFAULT_MEDIA_DIR),
     downloadsDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_DOWNLOADS_DIR || 'data/downloads'),
     webDistDir: path.resolve(WORKSPACE_ROOT, 'web/dist'),
   },

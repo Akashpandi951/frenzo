@@ -558,6 +558,6 @@ export function startServer3(port = config.ports.server3) {
   return { app, server, wss };
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
   startServer3();
 }

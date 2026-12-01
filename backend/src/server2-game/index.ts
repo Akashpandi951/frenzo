@@ -1034,6 +1034,6 @@ export function startServer2(port = config.ports.server2) {
   return { app, server, wss };
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
   startServer2();
 }

@@ -119,7 +119,11 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const isJson = contentType.includes('application/json');
   const data = isJson ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
-    const msg = data?.error?.message || `Request failed (${res.status})`;
+    const fallbackMsg =
+      res.status === 405
+        ? 'API route rejected POST (405). Verify Server URL settings or wait for API deployment.'
+        : `Request failed (${res.status})`;
+    const msg = data?.error?.message || fallbackMsg;
     throw new Error(msg);
   }
   if (!isJson) {

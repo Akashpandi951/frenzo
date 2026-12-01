@@ -267,6 +267,6 @@ export function startGateway(port = config.ports.gateway) {
   return server;
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
   startGateway();
 }
