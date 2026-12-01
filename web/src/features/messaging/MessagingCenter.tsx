@@ -36,7 +36,7 @@ import {
 } from '../../components/liquid-glass/LiquidGlass';
 import { apiRequest, getApiBase, getWsUrl, loadTokens } from '../../services/api';
 import { decryptMessageFromPeer, encryptMessageForPeer, ensureLocalIdentityKeypair } from '../../services/cryptoE2ee';
-import { createReconnectingWs } from '../../services/wsReconnect';
+import { createReconnectingWs, type RealtimeTransportStatus } from '../../services/wsReconnect';
 import type { UserProfile } from '../../types/frenzo';
 
 interface ConversationItem {
@@ -102,6 +102,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
   const [peerTyping, setPeerTyping] = useState(false);
   const [e2eeEnabled, setE2eeEnabled] = useState(user.settings.chat.e2eePreferred);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [commStatus, setCommStatus] = useState<RealtimeTransportStatus>('connecting');
   const [error, setError] = useState('');
 
   // Media preview modal (gallery image/video)
@@ -184,6 +185,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
   useEffect(() => {
     const conn = createReconnectingWs({
       path: '/ws/comm',
+      onStatusChange: setCommStatus,
       onOpen: (ws) => {
         wsRef.current = ws;
       },
@@ -299,6 +301,55 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     };
   }, [user.id]);
 
+  // Adaptive HTTP-sync polling when WebSocket upgrades are unsupported (e.g. Vercel Serverless)
+  useEffect(() => {
+    if (commStatus !== 'http-sync') return;
+    const syncChats = async () => {
+      if (document.visibilityState === 'hidden') return;
+      await loadConversations();
+      const current = activeConvRef.current;
+      if (current) {
+        try {
+          const res = await apiRequest<{ messages: ChatMessage[] }>(`/api/comm/conversations/${current.id}/messages`);
+          const decrypted = await Promise.all(res.messages.map((m) => tryDecrypt(m, current.peer_e2ee_public_key)));
+          setMessages(decrypted);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const timer = setInterval(() => void syncChats(), 2500);
+    document.addEventListener('visibilitychange', syncChats);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncChats);
+    };
+  }, [commStatus]);
+
+  async function sendCommAction(action: string, data: Record<string, unknown>) {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ action, data }));
+      return;
+    }
+    if (action === 'comm:typing') return;
+    const res = await apiRequest<{ ok: boolean; message?: ChatMessage }>('/api/comm/action', {
+      method: 'POST',
+      body: JSON.stringify({ action, data }),
+    });
+    const current = activeConvRef.current;
+    if (res.message && current && res.message.conversation_id === current.id) {
+      const dec = await tryDecrypt(res.message, current.peer_e2ee_public_key);
+      if (action === 'comm:send') {
+        setMessages((prev) => (prev.some((m) => m.id === dec.id) ? prev : [...prev, dec]));
+      } else if (action === 'comm:edit' || action === 'comm:delete') {
+        setMessages((prev) => prev.map((m) => (m.id === dec.id ? dec : m)));
+      }
+    }
+    if (action === 'comm:send') {
+      void loadConversations();
+    }
+  }
+
   // Call duration timer
   useEffect(() => {
     if (!callState || callState.status !== 'connected' || !callState.startedAt) {
@@ -335,7 +386,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
       const res = await apiRequest<{ messages: ChatMessage[] }>(`/api/comm/conversations/${conv.id}/messages`);
       const decrypted = await Promise.all(res.messages.map((m) => tryDecrypt(m, conv.peer_e2ee_public_key)));
       setMessages(decrypted);
-      wsRef.current?.send(JSON.stringify({ action: 'comm:read', data: { conversationId: conv.id } }));
+      void sendCommAction('comm:read', { conversationId: conv.id });
       setConversations((prev) => prev.map((c) => (c.id === conv.id ? { ...c, unreadCount: 0 } : c)));
     } catch (e) {
       setError((e as Error).message);
@@ -376,7 +427,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     const raw = textInput.trim();
 
     if (editingMsg) {
-      wsRef.current?.send(JSON.stringify({ action: 'comm:edit', data: { messageId: editingMsg.id, body: raw } }));
+      await sendCommAction('comm:edit', { messageId: editingMsg.id, body: raw });
       setEditingMsg(null);
       setTextInput('');
       return;
@@ -392,22 +443,17 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
       encrypted = true;
     }
 
-    wsRef.current?.send(
-      JSON.stringify({
-        action: 'comm:send',
-        data: {
-          conversationId: activeConv.id,
-          msgType: 'text',
-          body,
-          encrypted,
-          iv,
-          replyToId: replyTo?.id || null,
-        },
-      }),
-    );
+    await sendCommAction('comm:send', {
+      conversationId: activeConv.id,
+      msgType: 'text',
+      body,
+      encrypted,
+      iv,
+      replyToId: replyTo?.id || null,
+    });
     setTextInput('');
     setReplyTo(null);
-    wsRef.current?.send(JSON.stringify({ action: 'comm:typing', data: { conversationId: activeConv.id, typing: false } }));
+    void sendCommAction('comm:typing', { conversationId: activeConv.id, typing: false });
   }
 
   async function uploadMediaBlob(blob: Blob, fileName: string, mimeType: string) {
@@ -432,18 +478,13 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
       for (const item of pendingFiles) {
         const up = await uploadMediaBlob(item.file, item.file.name, item.file.type);
         if (!up) continue;
-        wsRef.current?.send(
-          JSON.stringify({
-            action: 'comm:send',
-            data: {
-              conversationId: activeConv.id,
-              msgType: item.kind,
-              body: mediaCaption.trim(),
-              mediaId: up.mediaId,
-              mediaMeta: { signedUrl: up.signedUrl, mimeType: up.mimeType, sizeBytes: up.sizeBytes },
-            },
-          }),
-        );
+        await sendCommAction('comm:send', {
+          conversationId: activeConv.id,
+          msgType: item.kind,
+          body: mediaCaption.trim(),
+          mediaId: up.mediaId,
+          mediaMeta: { signedUrl: up.signedUrl, mimeType: up.mimeType, sizeBytes: up.sizeBytes },
+        });
       }
       pendingFiles.forEach((p) => URL.revokeObjectURL(p.url));
       setPendingFiles([]);
@@ -527,18 +568,13 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     try {
       const up = await uploadMediaBlob(capturedBlob.blob, `camera-${Date.now()}.${ext}`, mime);
       if (!up) return;
-      wsRef.current?.send(
-        JSON.stringify({
-          action: 'comm:send',
-          data: {
-            conversationId: activeConv.id,
-            msgType: capturedBlob.kind,
-            body: mediaCaption.trim(),
-            mediaId: up.mediaId,
-            mediaMeta: { signedUrl: up.signedUrl, mimeType: up.mimeType, sizeBytes: up.sizeBytes },
-          },
-        }),
-      );
+      await sendCommAction('comm:send', {
+        conversationId: activeConv.id,
+        msgType: capturedBlob.kind,
+        body: mediaCaption.trim(),
+        mediaId: up.mediaId,
+        mediaMeta: { signedUrl: up.signedUrl, mimeType: up.mimeType, sizeBytes: up.sizeBytes },
+      });
       setMediaCaption('');
       closeCamera();
     } catch (e) {
@@ -581,18 +617,13 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
     try {
       const up = await uploadMediaBlob(voicePreview.blob, `voice-${Date.now()}.webm`, 'audio/webm');
       if (!up) return;
-      wsRef.current?.send(
-        JSON.stringify({
-          action: 'comm:send',
-          data: {
-            conversationId: activeConv.id,
-            msgType: 'voice',
-            body: `Voice note (${voicePreview.durationSec}s)`,
-            mediaId: up.mediaId,
-            mediaMeta: { signedUrl: up.signedUrl, durationSec: voicePreview.durationSec },
-          },
-        }),
-      );
+      await sendCommAction('comm:send', {
+        conversationId: activeConv.id,
+        msgType: 'voice',
+        body: `Voice note (${voicePreview.durationSec}s)`,
+        mediaId: up.mediaId,
+        mediaMeta: { signedUrl: up.signedUrl, durationSec: voicePreview.durationSec },
+      });
       URL.revokeObjectURL(voicePreview.url);
       setVoicePreview(null);
     } catch (e) {
@@ -1061,7 +1092,7 @@ export function MessagingCenter({ user }: MessagingCenterProps) {
                           {mine && !m.deleted_at && (
                             <button
                               type="button"
-                              onClick={() => wsRef.current?.send(JSON.stringify({ action: 'comm:delete', data: { messageId: m.id } }))}
+                              onClick={() => void sendCommAction('comm:delete', { messageId: m.id })}
                               style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}
                               aria-label="Delete"
                             >

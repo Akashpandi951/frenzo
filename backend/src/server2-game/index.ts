@@ -352,6 +352,51 @@ export function createServer2App() {
     res.json({ room: snap });
   });
 
+  app.post('/api/game/action', requireAuth, (req: AuthenticatedRequest, res) => {
+    if (!wsLimiter.allow(req.auth!.sub)) {
+      res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Action rate limit exceeded.' } });
+      return;
+    }
+    const action = String(req.body?.action || '');
+    const data = (req.body?.data && typeof req.body.data === 'object' ? req.body.data : {}) as Record<string, unknown>;
+    let errorPayload: { code?: string; message?: string } | null = null;
+    let noticePayload: string | null = null;
+    let closedPayload: { roomId?: string; reason?: string } | null = null;
+
+    const httpShim = {
+      userId: req.auth!.sub,
+      username: req.auth!.username,
+      playerId: req.auth!.playerId,
+      roomId: String(data.roomId || ''),
+      readyState: WebSocket.OPEN,
+      send(raw: string) {
+        try {
+          const parsed = JSON.parse(raw) as { event: string; payload: any };
+          if (parsed.event === 'error') errorPayload = parsed.payload;
+          else if (parsed.event === 'room:notice') noticePayload = parsed.payload?.message || null;
+          else if (parsed.event === 'room:closed') closedPayload = parsed.payload;
+        } catch {
+          // ignore
+        }
+      },
+    } as unknown as AuthedSocket;
+
+    handleGameWsAction(httpShim, action, data);
+
+    if (errorPayload) {
+      res.status(400).json({ error: errorPayload });
+      return;
+    }
+    const roomId = String(data.roomId || httpShim.roomId || '');
+    const room = closedPayload || !roomId ? null : getRoomSnapshot(roomId);
+    res.json({
+      ok: true,
+      room,
+      notice: noticePayload || (closedPayload as { reason?: string } | null)?.reason || null,
+      closed: Boolean(closedPayload),
+    });
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws/game' });
 

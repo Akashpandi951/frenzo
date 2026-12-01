@@ -244,6 +244,43 @@ export function createServer3App() {
     res.json({ ok: true });
   });
 
+  app.post('/api/comm/action', requireAuth, (req: AuthenticatedRequest, res) => {
+    if (!commLimiter.allow(req.auth!.sub)) {
+      res.status(429).json({ error: { code: 'RATE_LIMITED', message: 'Messaging rate limit exceeded.' } });
+      return;
+    }
+    const action = String(req.body?.action || '');
+    const data = (req.body?.data && typeof req.body.data === 'object' ? req.body.data : {}) as Record<string, unknown>;
+    let errorPayload: { code?: string; message?: string } | null = null;
+    let lastMsg: unknown = null;
+
+    const httpShim = {
+      userId: req.auth!.sub,
+      username: req.auth!.username,
+      playerId: req.auth!.playerId,
+      readyState: WebSocket.OPEN,
+      send(raw: string) {
+        try {
+          const parsed = JSON.parse(raw) as { event: string; payload: any };
+          if (parsed.event === 'error') errorPayload = parsed.payload;
+          else if (parsed.event === 'comm:message' || parsed.event === 'comm:message_updated') {
+            lastMsg = parsed.payload;
+          }
+        } catch {
+          // ignore
+        }
+      },
+    } as unknown as CommSocket;
+
+    handleCommAction(httpShim, action, data);
+
+    if (errorPayload) {
+      res.status(400).json({ error: errorPayload });
+      return;
+    }
+    res.json({ ok: true, message: lastMsg });
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws/comm' });
 

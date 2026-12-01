@@ -1,8 +1,8 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Crown, DoorOpen, Play, Plus, RefreshCw, Shield, UserPlus, Users, X } from 'lucide-react';
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassModal, LiquidGlassSearchBar } from '../../components/liquid-glass/LiquidGlass';
-import { apiRequest, getWsUrl, loadTokens } from '../../services/api';
-import { createReconnectingWs } from '../../services/wsReconnect';
+import { apiRequest } from '../../services/api';
+import { createReconnectingWs, type RealtimeTransportStatus } from '../../services/wsReconnect';
 import type { RoomSnapshot, UserProfile } from '../../types/frenzo';
 
 const ChessView = lazy(() => import('../games/chess/ChessView').then((m) => ({ default: m.ChessView })));
@@ -20,7 +20,7 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [wsConnected, setWsConnected] = useState(false);
+  const [transportMode, setTransportMode] = useState<RealtimeTransportStatus>('connecting');
   const [inviteUserModal, setInviteUserModal] = useState(false);
   const [userSearchQ, setUserSearchQ] = useState('');
   const [foundUsers, setFoundUsers] = useState<Array<{ id: string; player_id: string; username: string; display_name: string; online_status: string }>>([]);
@@ -45,9 +45,9 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
 
     const conn = createReconnectingWs({
       path: '/ws/game',
+      onStatusChange: setTransportMode,
       onOpen: (ws) => {
         wsRef.current = ws;
-        setWsConnected(true);
         ws.send(JSON.stringify({ action: 'room:subscribe', data: { roomId: activeRoomId } }));
       },
       onMessage: (ev) => {
@@ -82,7 +82,7 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
         }
       },
       onClose: () => {
-        setWsConnected(false);
+        wsRef.current = null;
       },
     });
 
@@ -92,13 +92,61 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
     };
   }, [room?.id]);
 
+  // Adaptive HTTP-sync polling when WebSocket upgrades aren't supported (e.g. Vercel Serverless)
+  useEffect(() => {
+    if (!room?.id || transportMode !== 'http-sync') return;
+    const activeRoomId = room.id;
+
+    const syncNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void apiRequest<{ room: RoomSnapshot | null }>(`/api/game/rooms/${activeRoomId}`)
+        .then((res) => {
+          if (!res.room || res.room.status === 'closed') {
+            setNotice('Room closed.');
+            setRoom(null);
+            return;
+          }
+          setRoom(res.room);
+        })
+        .catch(() => {});
+    };
+
+    const timer = setInterval(syncNow, 1400);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [room?.id, transportMode]);
+
   function sendGameWs(action: string, data: Record<string, unknown> = {}) {
-    if (!room?.id || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      setError('Reconnecting to game server...');
+    if (!room?.id) return;
+    setError('');
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ action, data: { roomId: room.id, ...data } }));
       return;
     }
-    setError('');
-    wsRef.current.send(JSON.stringify({ action, data: { roomId: room.id, ...data } }));
+    void apiRequest<{ ok: boolean; room?: RoomSnapshot | null; notice?: string | null; closed?: boolean }>(
+      '/api/game/action',
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, data: { roomId: room.id, ...data } }),
+      },
+    )
+      .then((res) => {
+        if (res.notice) setNotice(res.notice);
+        if (res.closed) {
+          setRoom(null);
+          return;
+        }
+        if (res.room !== undefined) {
+          setRoom(res.room);
+          onBalanceUpdatedRef.current();
+        }
+      })
+      .catch((e) => {
+        setError((e as Error).message);
+      });
   }
 
   async function handleCreateRoom() {
@@ -144,23 +192,17 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
       const convRes = await apiRequest<{ conversation: { id: string } }>(`/api/comm/conversations/with/${targetId}`, {
         method: 'POST',
       });
-      const tokens = loadTokens();
-      if (tokens?.accessToken) {
-        const commWs = new WebSocket(getWsUrl('/ws/comm', tokens.accessToken));
-        commWs.onopen = () => {
-          commWs.send(
-            JSON.stringify({
-              action: 'comm:send',
-              data: {
-                conversationId: convRes.conversation.id,
-                msgType: 'text',
-                body: `Join my FRENZO private game room! Room ID: ${room.roomCode}`,
-              },
-            }),
-          );
-          setTimeout(() => commWs.close(), 350);
-        };
-      }
+      await apiRequest('/api/comm/action', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'comm:send',
+          data: {
+            conversationId: convRes.conversation.id,
+            msgType: 'text',
+            body: `Join my FRENZO private game room! Room ID: ${room.roomCode}`,
+          },
+        }),
+      });
       setNotice(`Room ID ${room.roomCode} sent via private chat!`);
       setInviteUserModal(false);
     } catch (e) {
@@ -257,8 +299,8 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <span className="fz-pill fz-mono">ROOM {room.roomCode}</span>
-            <span className="fz-pill" style={{ color: wsConnected ? 'var(--fz-success)' : 'var(--fz-warning)' }}>
-              {wsConnected ? 'Live Synced' : 'Reconnecting...'}
+            <span className="fz-pill" style={{ color: transportMode === 'connecting' ? 'var(--fz-warning)' : 'var(--fz-success)' }}>
+              {transportMode === 'ws' ? 'Live Synced' : transportMode === 'http-sync' ? 'Cloud Synced' : 'Connecting...'}
             </span>
           </div>
           <div style={{ fontSize: '0.86rem', color: 'var(--fz-text-muted)' }}>
@@ -357,7 +399,7 @@ export function OnlineRoomArena({ user, onBalanceUpdated }: OnlineRoomArenaProps
 
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <span className="fz-pill">
-              Status: {room.members.length}/2 Players • {wsConnected ? 'Connected' : 'Syncing'}
+              Status: {room.members.length}/2 Players • {transportMode === 'ws' ? 'Connected' : transportMode === 'http-sync' ? 'Cloud Sync' : 'Connecting'}
             </span>
             <LiquidGlassButton variant="danger" size="sm" onClick={() => sendGameWs('room:exit')}>
               <DoorOpen size={15} /> Exit Room

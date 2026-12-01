@@ -1,24 +1,35 @@
 import { getWsUrl, loadTokens, refreshAccessToken } from './api';
 
+export type RealtimeTransportStatus = 'connecting' | 'ws' | 'http-sync';
+
 export interface ReconnectingWsOptions {
   path: string;
   onOpen?: (ws: WebSocket) => void;
   onMessage: (ev: MessageEvent) => void;
   onClose?: (ev: CloseEvent) => void;
+  onStatusChange?: (status: RealtimeTransportStatus) => void;
   heartbeatMs?: number;
 }
 
 /**
  * Shared resilient WebSocket connector with automatic JWT refresh,
- * exponential backoff with jitter, client heartbeat, and visibility/online recovery.
+ * exponential backoff with jitter, client heartbeat, visibility recovery,
+ * and automatic HTTP-sync fallback when the host does not support WebSockets (e.g. Vercel Serverless).
  */
 export function createReconnectingWs(opts: ReconnectingWsOptions) {
   let disposed = false;
   let attempt = 0;
+  let hasConnectedOnce = false;
+  let initialFailures = 0;
+  let httpFallbackActive = false;
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const heartbeatMs = opts.heartbeatMs ?? 25_000;
+
+  const setStatus = (next: RealtimeTransportStatus) => {
+    opts.onStatusChange?.(next);
+  };
 
   const clearTimers = () => {
     if (reconnectTimer) {
@@ -32,7 +43,7 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
   };
 
   const scheduleReconnect = (delayOverride?: number) => {
-    if (disposed || reconnectTimer) return;
+    if (disposed || reconnectTimer || httpFallbackActive) return;
     const base = delayOverride ?? Math.min(10_000, 800 * Math.pow(1.6, attempt));
     const jitter = Math.floor(Math.random() * 250);
     attempt += 1;
@@ -43,10 +54,15 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
   };
 
   const connect = async () => {
-    if (disposed) return;
+    if (disposed || httpFallbackActive) return;
     const tokens = loadTokens();
-    if (!tokens?.accessToken) return;
+    if (!tokens?.accessToken) {
+      httpFallbackActive = true;
+      setStatus('http-sync');
+      return;
+    }
 
+    setStatus('connecting');
     try {
       const ws = new WebSocket(getWsUrl(opts.path, tokens.accessToken));
       socket = ws;
@@ -56,7 +72,10 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
           ws.close();
           return;
         }
+        hasConnectedOnce = true;
+        initialFailures = 0;
         attempt = 0;
+        setStatus('ws');
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         heartbeatTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -83,15 +102,35 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
           scheduleReconnect(300);
           return;
         }
+
+        if (!hasConnectedOnce) {
+          initialFailures += 1;
+          // After 2 consecutive handshake failures (e.g. serverless static/function host without WS upgrade),
+          // switch cleanly to HTTP-sync mode instead of endlessly retrying failed WS upgrades.
+          if (initialFailures >= 2) {
+            httpFallbackActive = true;
+            socket = null;
+            setStatus('http-sync');
+            return;
+          }
+        }
         scheduleReconnect();
       };
     } catch {
+      if (!hasConnectedOnce) {
+        initialFailures += 1;
+        if (initialFailures >= 2) {
+          httpFallbackActive = true;
+          setStatus('http-sync');
+          return;
+        }
+      }
       scheduleReconnect();
     }
   };
 
   const handleWake = () => {
-    if (disposed) return;
+    if (disposed || httpFallbackActive) return;
     if (document.visibilityState === 'hidden') return;
     if (!socket || socket.readyState === WebSocket.CLOSED) {
       clearTimers();
@@ -106,6 +145,7 @@ export function createReconnectingWs(opts: ReconnectingWsOptions) {
 
   return {
     getSocket: () => socket,
+    isHttpFallback: () => httpFallbackActive,
     dispose: () => {
       disposed = true;
       window.removeEventListener('online', handleWake);

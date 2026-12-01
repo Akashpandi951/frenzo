@@ -48,6 +48,19 @@ export function DownloadCenterView() {
     setDownloadingKey(key);
     setProgress(0);
     try {
+      // External CDN / GitHub Release asset URLs download directly via browser without CORS fetch overhead
+      if (/^https?:\/\//i.test(pkg.downloadUrl)) {
+        const a = document.createElement('a');
+        a.href = pkg.downloadUrl;
+        a.download = pkg.fileName;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setProgress(100);
+        return;
+      }
+
       const res = await fetch(`${getApiBase()}${pkg.downloadUrl}`);
       if (!res.ok) throw new Error('Download failed');
       const total = Number(res.headers.get('content-length')) || pkg.sizeBytes;
