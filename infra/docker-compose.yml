@@ -1,0 +1,67 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  server1-app:
+    build: ../backend
+    command: ["npm", "run", "start:server1"]
+    environment:
+      - NODE_ENV=production
+      - SERVER1_PORT=4001
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  server2-game:
+    build: ../backend
+    command: ["npm", "run", "start:server2"]
+    environment:
+      - NODE_ENV=production
+      - SERVER2_PORT=4002
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  server3-comm:
+    build: ../backend
+    command: ["npm", "run", "start:server3"]
+    environment:
+      - NODE_ENV=production
+      - SERVER3_PORT=4003
+    deploy:
+      replicas: 2
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4003/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  gateway:
+    build: ../backend
+    command: ["npm", "run", "start:gateway"]
+    ports: ["4000:4000"]
+    environment:
+      - NODE_ENV=production
+      - GATEWAY_PORT=4000
+      - SERVER1_UPSTREAMS=http://server1-app:4001
+      - SERVER2_UPSTREAMS=http://server2-game:4002
+      - SERVER3_UPSTREAMS=http://server3-comm:4003
+    depends_on:
+      - server1-app
+      - server2-game
+      - server3-comm

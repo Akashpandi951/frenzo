@@ -1,0 +1,41 @@
+{
+  "name": "frenzo-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/cli/start-all.ts",
+    "start": "tsx src/cli/start-all.ts",
+    "start:gateway": "tsx src/gateway/index.ts",
+    "start:server1": "tsx src/server1-app/index.ts",
+    "start:server2": "tsx src/server2-game/index.ts",
+    "start:server3": "tsx src/server3-comm/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "loadtest": "tsx tests/load-test.ts"
+  },
+  "dependencies": {
+    "chess.js": "^1.4.0",
+    "compression": "^1.8.1",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "http-proxy": "^1.18.1",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.0.2",
+    "ws": "^8.18.3",
+    "zod": "^3.25.67"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.3",
+    "@types/http-proxy": "^1.17.16",
+    "@types/jsonwebtoken": "^9.0.9",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^22.15.30",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3"
+  }
+}

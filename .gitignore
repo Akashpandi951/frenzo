@@ -1,0 +1,43 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+*.pem
+*.key
+
+# Dependencies & Build Outputs
+**/node_modules/
+web/dist/
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# Backend Runtime Data & Compiled Binaries
+backend/data/*.sqlite
+backend/data/*.sqlite-*
+backend/data/uploads/*
+!backend/data/uploads/.gitkeep
+backend/data/downloads/*.apk
+backend/data/downloads/*.exe
+!backend/data/downloads/.gitkeep
+
+# Android Build Artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+
+# Windows Desktop Build Artifacts
+windows-desktop/bin/
+windows-desktop/obj/
+windows-desktop/publish/
+
+# Tooling, Vercel & Logs
+.animoria/
+.kombai/
+.vercel/
+*.log
+npm-debug.log*
+WhatsApp Image *.jpeg
+docs/screenshots/audit/
