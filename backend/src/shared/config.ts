@@ -18,6 +18,7 @@ function getSecret(envName: string): string {
 
 const DEFAULT_DB_PATH = process.env.VERCEL ? '/tmp/frenzo/frenzo.sqlite' : 'data/frenzo.sqlite';
 const DEFAULT_MEDIA_DIR = process.env.VERCEL ? '/tmp/frenzo/uploads' : 'data/uploads';
+const DEFAULT_DOWNLOADS_DIR = process.env.VERCEL ? '/tmp/frenzo/downloads' : 'data/downloads';
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
@@ -42,7 +43,7 @@ export const config = {
   paths: {
     db: path.resolve(BACKEND_ROOT, process.env.FRENZO_DB_PATH || DEFAULT_DB_PATH),
     mediaDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_MEDIA_DIR || DEFAULT_MEDIA_DIR),
-    downloadsDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_DOWNLOADS_DIR || 'data/downloads'),
+    downloadsDir: path.resolve(BACKEND_ROOT, process.env.FRENZO_DOWNLOADS_DIR || DEFAULT_DOWNLOADS_DIR),
     webDistDir: path.resolve(WORKSPACE_ROOT, 'web/dist'),
   },
   allowedOrigins: (
