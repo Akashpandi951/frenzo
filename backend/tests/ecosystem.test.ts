@@ -244,9 +244,11 @@ test('FRENZO full cross-platform ecosystem integration & security suite', async 
 
   // Opponent chooses Dare for Victim -> synchronized to both players
   const chosenP_V = waitForEvent(victimWs, 'game:state');
+  const chosenP_O = waitForEvent(oppWs, 'game:state');
   oppWs.send(JSON.stringify({ action: 'tod:choose', data: { roomId: room.id, choice: 'dare' } }));
-  const chosenState = await chosenP_V;
+  const [chosenState, chosenStateOpp] = await Promise.all([chosenP_V, chosenP_O]);
   assert.equal(chosenState.state.chosenType, 'dare');
+  assert.equal(chosenStateOpp.state.chosenType, 'dare');
   assert.equal(chosenState.state.chosenById, spun.state.selectorId);
   assert.ok(chosenState.state.currentPrompt);
 

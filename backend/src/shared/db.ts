@@ -5,7 +5,7 @@ import { config } from './config.js';
 
 let dbInstance: DatabaseSync | null = null;
 
-export function getDb(): DatabaseSync {
+function ensureDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
 
   fs.mkdirSync(path.dirname(config.paths.db), { recursive: true });
@@ -24,6 +24,20 @@ export function getDb(): DatabaseSync {
   initSchema(db);
   dbInstance = db;
   return db;
+}
+
+const dbFacade = {
+  prepare(sql: string) {
+    return ensureDb().prepare(sql);
+  },
+  exec(sql: string) {
+    return ensureDb().exec(sql);
+  },
+} as unknown as DatabaseSync;
+
+export function getDb(): DatabaseSync {
+  ensureDb();
+  return dbFacade;
 }
 
 export function closeDb() {
