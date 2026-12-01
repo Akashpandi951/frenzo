@@ -5,8 +5,8 @@ import { createServer3App } from '../backend/src/server3-comm/index.js';
 
 const app = express();
 const s1 = createServer1App();
-const s2 = createServer2App();
-const s3 = createServer3App();
+const { app: s2 } = createServer2App();
+const { app: s3 } = createServer3App();
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, runtime: 'vercel-serverless', timestamp: Date.now() });
